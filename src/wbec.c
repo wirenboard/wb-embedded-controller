@@ -34,6 +34,7 @@
     m(REASON_REBOOT_NO_ALARM, "Reboot instead of poweroff"   ) \
     m(REASON_WATCHDOG,        "Watchdog"                     ) \
     m(REASON_PMIC_OFF,        "PMIC is unexpectedly off"     ) \
+    m(REASON_SOC_RESET,       "SoC reset by itself"          ) \
     m(REASON_UNKNOWN,         "Unknown"                      ) \
 
 #define __LINUX_POWERON_REASON_NAME(name, string)           name,
@@ -74,6 +75,7 @@ struct wbec_ctx {
     bool pwrkey_pressed;
     bool linux_booted;
     bool linux_initial_powered_on;
+    bool soc_started;
     unsigned power_loss_cnt;
     systime_t power_loss_timestamp;
     enum linux_poweron_reason poweron_reason;
@@ -149,12 +151,17 @@ static inline void collect_adc_data(struct REGMAP_ADC_DATA * adc)
     adc->temp = temperature_control_get_temperature_c_x100();
 }
 
-static inline enum linux_powerctrl_req get_linux_powerctrl_req(void)
+static inline enum linux_powerctrl_req get_linux_powerctrl_req(bool *soc_started)
 {
     enum linux_powerctrl_req ret = LINUX_POWERCTRL_NO_ACTION;
 
     struct REGMAP_POWER_CTRL p;
     if (regmap_get_data_if_region_changed(REGMAP_REGION_POWER_CTRL, &p, sizeof(p))) {
+        if (p.soc_started) {
+            p.soc_started = 0;
+            *soc_started = true;
+        }
+
         // Linux is ready to power off
         if (p.off) {
             p.off = 0;
@@ -291,7 +298,17 @@ void wbec_do_periodic_work(void)
     poweron_reason.poweron_reason = wbec_ctx.poweron_reason;
     regmap_set_region_data(REGMAP_REGION_POWERON_REASON, &poweron_reason, sizeof(poweron_reason));
 
-    enum linux_powerctrl_req linux_powerctrl_req = get_linux_powerctrl_req();
+    bool soc_started = false;
+    enum linux_powerctrl_req linux_powerctrl_req = get_linux_powerctrl_req(&soc_started);
+
+    if (soc_started) {
+        if (wbec_ctx.soc_started) {
+            wbec_ctx.poweron_reason = REASON_SOC_RESET;
+            console_print("\r\n\n");
+            console_print_w_prefix("OS started again without a power reset: SoC reset by itself.\r\n");
+        }
+        wbec_ctx.soc_started = true;
+    }
 
     switch (wbec_ctx.state) {
     case WBEC_STATE_WAIT_STARTUP:
@@ -444,6 +461,7 @@ void wbec_do_periodic_work(void)
             wbec_ctx.linux_booted = wbec_ctx.linux_initial_powered_on;
             wbec_ctx.linux_initial_powered_on = false;
             wbec_ctx.pwrkey_pressed = false;
+            wbec_ctx.soc_started = false;
             // Как только питание включилось - переходим в рабочий режим
             new_state(WBEC_STATE_WORKING);
         }
