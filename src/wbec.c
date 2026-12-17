@@ -26,6 +26,8 @@
 #include "wbmz-common.h"
 #include "wdt-stm32.h"
 
+// REASON_UNKNOWN - только начальное значение, наружу не выдаётся,
+// поэтому новые причины добавляются перед ним
 #define LINUX_POWERON_REASON(m) \
     m(REASON_POWER_ON,        "Power supply on"        ) \
     m(REASON_POWER_KEY,       "Power button"                 ) \
@@ -303,9 +305,8 @@ void wbec_do_periodic_work(void)
 
     if (soc_started) {
         if (wbec_ctx.soc_started) {
+            // В консоль не пишем: Linux в этот момент выводит в неё свой лог, строки бьются
             wbec_ctx.poweron_reason = REASON_SOC_RESET;
-            console_print("\r\n\n");
-            console_print_w_prefix("OS started again without a power reset: SoC reset by itself.\r\n");
         }
         wbec_ctx.soc_started = true;
     }
