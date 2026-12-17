@@ -31,6 +31,7 @@ enum utest_wbec_poweron_reason {
     UTEST_REASON_REBOOT_NO_ALARM,
     UTEST_REASON_WATCHDOG,
     UTEST_REASON_PMIC_OFF,
+    UTEST_REASON_SOC_RESET,
     UTEST_REASON_UNKNOWN,
 };
 
@@ -421,6 +422,16 @@ static void set_power_ctrl_request(bool off, bool reboot, bool reset_pmic)
         .off = off ? 1 : 0,
         .reboot = reboot ? 1 : 0,
         .reset_pmic = reset_pmic ? 1 : 0,
+    };
+    regmap_set_region_data(REGMAP_REGION_POWER_CTRL, &p, sizeof(p));
+    utest_regmap_mark_region_changed(REGMAP_REGION_POWER_CTRL);
+}
+
+// Вспомогательная: ОС сообщает о старте битом soc_started в POWER_CTRL
+static void set_power_ctrl_soc_started(void)
+{
+    struct REGMAP_POWER_CTRL p = {
+        .soc_started = 1,
     };
     regmap_set_region_data(REGMAP_REGION_POWER_CTRL, &p, sizeof(p));
     utest_regmap_mark_region_changed(REGMAP_REGION_POWER_CTRL);
@@ -1001,6 +1012,61 @@ static void test_periodic_working_pmic_reset_request(void)
                                      "poweron_reason must be REASON_REBOOT");
 }
 
+// Сценарий: ОС сообщила о старте один раз после включения питания.
+// Ожидание: причина не меняется, бит soc_started сброшен.
+static void test_periodic_working_soc_started_once(void)
+{
+    drive_to_working_state();
+
+    set_power_ctrl_soc_started();
+    wbec_do_periodic_work();
+
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(UTEST_REASON_POWER_ON, get_poweron_reason_from_regmap(),
+                                     "poweron_reason must stay REASON_POWER_ON after the first start");
+
+    struct REGMAP_POWER_CTRL p;
+    TEST_ASSERT_TRUE(utest_regmap_get_region_data(REGMAP_REGION_POWER_CTRL, &p, sizeof(p)));
+    TEST_ASSERT_EQUAL_MESSAGE(0, p.soc_started, "soc_started bit must be cleared");
+}
+
+// Сценарий: ОС сообщила о старте второй раз без перезапуска питания EC (SoC сбросил себя сам).
+// Ожидание: причина REASON_SOC_RESET, питание EC не трогает.
+static void test_periodic_working_soc_started_twice_soc_reset(void)
+{
+    drive_to_working_state();
+
+    set_power_ctrl_soc_started();
+    wbec_do_periodic_work();
+    set_power_ctrl_soc_started();
+    wbec_do_periodic_work();
+
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(UTEST_REASON_SOC_RESET, get_poweron_reason_from_regmap(),
+                                     "poweron_reason must be REASON_SOC_RESET");
+    TEST_ASSERT_FALSE_MESSAGE(utest_linux_pwr_get_hard_reset_called(),
+                              "EC must not reset power on a SoC self-reset");
+}
+
+// Сценарий: Linux стартовал, перезагрузка через EC, Linux стартовал снова.
+// Ожидание: причина REASON_REBOOT, а не REASON_SOC_RESET.
+static void test_periodic_working_soc_started_after_reboot(void)
+{
+    drive_to_working_state();
+
+    set_power_ctrl_soc_started();
+    wbec_do_periodic_work();
+
+    // WORKING → POWER_ON_SEQUENCE_WAIT → WORKING
+    set_power_ctrl_request(false, true, false);
+    wbec_do_periodic_work();
+    wbec_do_periodic_work();
+
+    set_power_ctrl_soc_started();
+    wbec_do_periodic_work();
+
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(UTEST_REASON_REBOOT, get_poweron_reason_from_regmap(),
+                                     "poweron_reason must stay REASON_REBOOT after a reboot by EC");
+}
+
 // Сценарий: WDT тайм-аут → hard_reset, reason=WATCHDOG.
 static void test_periodic_working_wdt_timeout(void)
 {
@@ -1234,6 +1300,9 @@ int main(void)
     RUN_TEST(test_periodic_working_poweroff_without_conditions_reboots);
     RUN_TEST(test_periodic_working_reboot_request);
     RUN_TEST(test_periodic_working_pmic_reset_request);
+    RUN_TEST(test_periodic_working_soc_started_once);
+    RUN_TEST(test_periodic_working_soc_started_twice_soc_reset);
+    RUN_TEST(test_periodic_working_soc_started_after_reboot);
     RUN_TEST(test_periodic_working_wdt_timeout);
     RUN_TEST(test_periodic_working_v33_and_v50_lost);
     RUN_TEST(test_periodic_working_v33_lost_wbmz_vbat_low);
